@@ -6,8 +6,9 @@ A tiny living world in a single HTML file: water, plants, evolving creatures, an
 
 | Layer | Choice |
 | --- | --- |
-| Language | Python 3.14 |
-| Tests | pytest |
+| The world | `index.html`: plain JavaScript and canvas, no dependencies, no network |
+| Language | Python 3.14, for tests and scripts only |
+| Tests | pytest, driving Node and a headless browser |
 | Lint | ruff |
 
 ## Environment Variables
@@ -60,6 +61,13 @@ and full runs in CI.
 Add this project's specifics *below* — fixtures, isolation rules, markers, what to mock
 and where — but do not restate the policy above. It is vendored and drift-gated; a copy
 here is a fork that will disagree with it the first time either is edited.
+
+- `tests/test_world.py` lifts the `<script id="sim">` block out of `index.html` and runs it
+  in Node, so that block must never touch the page. It writes each world's life to
+  `logs/worlds/`: read those after changing any rule, since a world can pass and be dull.
+- `tests/test_page.py` is `ci_e2e`: run `python scripts/e2e.py --ci`, then look at
+  `logs/page-wide.png` and `logs/page-narrow.png`.
+- What the keeper may and may not do is in `docs/brief.md`. Do not widen it.
 
 ## Guardrails
 
