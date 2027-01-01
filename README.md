@@ -2,6 +2,10 @@
 
 A tiny living world in a single HTML file: water, plants, evolving creatures, and a history that writes itself
 
+Open `index.html` in a browser. That is all there is to install. Click a creature to
+follow it, and leave the page running: the history on the right writes itself. Why it
+behaves as it does is in [`docs/brief.md`](docs/brief.md).
+
 Generated from [devkit](https://github.com/alexandrec90/devkit)'s project
 template. The agent harness in `scripts/hooks/` is vendored from there — see
 `CLAUDE.md`, "Vendored agent harness".

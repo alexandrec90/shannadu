@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shannadu</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --deep: #12303b;
+    --shoal: #1d4650;
+    --line: #2f5b64;
+    --foam: #e6efe6;
+    --mist: #a3bdb9;
+    --petal: #f3a9b4;
+    --reed: #c3d77e;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--deep); color: var(--foam);
+    font: 17px/1.5 "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    display: grid; grid-template-columns: minmax(0, 1fr) 380px;
+  }
+  main { padding: 20px 8px 20px 24px; display: flex; flex-direction: column; min-width: 0; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; }
+  h1 { font-size: 34px; line-height: 1.1; font-weight: 400; margin: 0; }
+  #when { color: var(--mist); font-variant-numeric: tabular-nums; }
+  #land { display: block; width: 100%; aspect-ratio: 176 / 110; cursor: crosshair; margin: 8px 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button {
+    font: inherit; font-size: 15px; color: var(--foam); background: var(--shoal);
+    border: 1px solid var(--line); border-radius: 4px; padding: 5px 13px; cursor: pointer;
+  }
+  button:hover { border-color: var(--mist); }
+  button[aria-pressed="true"] { background: var(--foam); color: var(--deep); border-color: var(--foam); }
+  :focus-visible { outline: 2px solid var(--reed); outline-offset: 2px; }
+  .gap { width: 12px; }
+  #facts { color: var(--mist); font-size: 15px; margin: 14px 0 0; max-width: 72ch; font-variant-numeric: tabular-nums; }
+  aside { height: 100vh; position: sticky; top: 0; display: flex; flex-direction: column; padding: 24px 24px 0 16px; min-width: 0; }
+  #watch { min-height: 122px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+  #watch h2, #history h2 { font-size: 20px; line-height: 1.25; font-weight: 400; margin: 0 0 4px; }
+  #watch p { margin: 0; font-size: 15px; color: var(--mist); }
+  #history { padding-top: 14px; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  ol { list-style: none; margin: 0; padding: 0 8px 24px 0; overflow-y: auto; flex: 1; scrollbar-color: var(--line) transparent; }
+  li { padding: 7px 0; display: grid; grid-template-columns: 52px 1fr; gap: 8px; line-height: 1.4; font-size: 16px; }
+  li span { color: var(--mist); text-align: right; font-variant-numeric: tabular-nums; }
+  li.keeper { color: var(--petal); }
+  li.clan { color: var(--reed); }
+  dialog { background: var(--deep); color: var(--foam); border: 1px solid var(--line); border-radius: 6px; max-width: 560px; width: calc(100% - 32px); padding: 24px; }
+  dialog::backdrop { background: rgb(6 20 26 / .7); }
+  dialog h2 { font-weight: 400; font-size: 24px; margin: 0 0 8px; }
+  dialog p { margin: 0 0 14px; color: var(--mist); }
+  #names { max-height: 46vh; overflow-y: auto; columns: 2; font-size: 15px; margin-bottom: 16px; }
+  #names div { break-inside: avoid; }
+  #names small { color: var(--mist); font-size: 13px; }
+  @media (max-width: 900px) {
+    body { display: block; }
+    main { padding: 16px 16px 0; }
+    aside { height: auto; position: static; padding: 20px 16px 0; }
+    #watch { min-height: 0; }
+    ol { max-height: 60vh; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Shannadu</h1><div id="when"></div></header>
+  <canvas id="land" role="img" aria-label="Map of the living island. Click a creature to watch it."></canvas>
+  <div class="controls">
+    <button id="pause">Pause</button>
+    <button data-speed="1">Slow</button>
+    <button data-speed="4">Steady</button>
+    <button data-speed="16">Fast</button>
+    <span class="gap"></span>
+    <button id="keeper" title="The keeper may send rain or leave food, rarely, and writes down every time"></button>
+    <button id="book">Book of names</button>
+    <button id="fresh">New world</button>
+  </div>
+  <p id="facts"></p>
+</main>
+<aside>
+  <section id="watch"></section>
+  <section id="history"><h2>History</h2><ol id="log" tabindex="0" aria-label="History, newest first"></ol></section>
+</aside>
+<dialog id="bookDialog"><h2>Book of names</h2><p id="bookNote"></p><div id="names"></div><form method="dialog"><button>Close</button></form></dialog>
+<dialog id="freshDialog"><h2>Begin another world?</h2><p>This one will be gone, along with everyone in it. There is no undo.</p><form method="dialog" class="controls"><button value="stay" autofocus>Stay here</button><button value="go">Begin another</button></form></dialog>
+
+<!-- The world. No DOM in this block: the tests lift it out and run it on its own. -->
+<script id="sim">
+'use strict';
+const W = 176, H = 110, N = W * H;
+const SEA = 0.3;
+const YEAR = 120;              // ticks
+const WET = 0.004;             // standing water deeper than this counts as water
+const CHANNEL = 0.0025;        // smoothed flow above this counts as river
+const MERCY_MAX = 3;           // the keeper can hold this many
+const MERCY_EVERY = 12;        // and earns one back in this many years
+const BOOK_MAX = 2000;
+const LOG_MAX = 500;
+const CROWD_MAX = 1400;        // a guard for slow computers; food should bind long before
+
+// Every heritable trait: [lowest, highest, mutation size].
+const TRAITS = {
+  size:     [0.4, 2.6, 0.07],
+  speed:    [0.2, 2.2, 0.07],
+  sense:    [1.5, 9, 0.3],
+  fur:      [0, 1, 0.045],
+  kindness: [0, 1, 0.045],     // the chance of feeding a starving neighbour. Nothing else rewards it.
+};
+const KEYS = Object.keys(TRAITS);
+const PLACES = ['north-west', 'north', 'north-east', 'west', 'middle', 'east', 'south-west', 'south', 'south-east'];
+const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+const r3 = v => Math.round(v * 1e5) / 1e5;
+const plural = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
+const times = n => n === 1 ? 'once' : n === 2 ? 'twice' : n + ' times';
+
+class World {
+  constructor(seed = 1) {
+    this.seed = seed >>> 0;
+    this.rngState = this.seed;
+    this.tick = 0;
+    for (const k of ['h', 'w', 'flux', 'm', 'p', 'soil']) this[k] = new Float32Array(N);
+    this.bloom = new Uint8Array(N);      // colour of the flower where someone died; 0 for none
+    this.creatures = [];
+    this.clans = [];
+    this.log = [];
+    this.book = [];
+    this.nextId = 1;
+    this.climate = 1;
+    this.dryYears = 0;
+    this.rain = null;
+    this.keeperOn = true;
+    this.mercies = MERCY_MAX;
+    this.watching = 0;
+    this.stats = { born: 0, died: 0, gifts: 0, mercies: 0, lastMercy: 0, peak: 0, oldest: 15, emptySince: -1, kindMark: 0, low: false };
+    this.told = {};                      // last year each kind of event was written down
+    this.build();
+  }
+
+  // --- chance ---------------------------------------------------------------
+  rnd() {
+    let t = this.rngState = (this.rngState + 0x6D2B79F5) >>> 0;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  gauss() { return (this.rnd() + this.rnd() + this.rnd() + this.rnd() - 2) * 1.73; }
+  pick(a) { return a[Math.floor(this.rnd() * a.length)]; }
+  makeName() {
+    const a = ['A', 'Be', 'Cor', 'Da', 'El', 'Fen', 'Ha', 'I', 'Jo', 'Ka', 'Lu', 'Ma', 'Ne', 'O', 'Pi', 'Ro', 'Sa', 'Ti', 'U', 'Ve', 'Wi', 'Yu', 'Zo'];
+    const b = ['la', 'ri', 'mo', 'na', 'shi', 'ben', 'do', 'lu', 'ra', 'ti', 'vo', 'sha', 'nu', 'mi', 'ke', 'wen'];
+    const c = ['', '', '', 'n', 'l', 's', 'ra', 'th', 'mi', 'du', 'r'];
+    return this.pick(a) + this.pick(b) + this.pick(c);
+  }
+
+  // --- time -----------------------------------------------------------------
+  get year() { return Math.floor(this.tick / YEAR); }
+  get season() { return Math.floor((this.tick % YEAR) / (YEAR / 4)); }   // spring, summer, autumn, winter
+  get warmth() { return 0.5 + 0.5 * Math.sin((this.tick % YEAR) / YEAR * 2 * Math.PI - 0.2); }
+
+  write(text, kind = 'world') {
+    this.log.push({ y: this.year, t: text, k: kind });
+    if (this.log.length > LOG_MAX) this.log.splice(1, 1);   // the first line is never dropped
+  }
+  // True at most once per `gap` years for each topic, so the history stays readable.
+  ready(topic, gap) {
+    if (topic in this.told && this.year - this.told[topic] < gap) return false;
+    this.told[topic] = this.year;
+    return true;
+  }
+
+  // --- making the land ------------------------------------------------------
+  build() {
+    const layers = [[5, 1], [10, 0.5], [21, 0.26], [44, 0.12]].map(([f, a]) => {
+      const grid = Array.from({ length: (f + 2) * (f + 2) }, () => this.rnd());
+      return { f, a, grid };
+    });
+    const s = t => t * t * (3 - 2 * t);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let v = 0, total = 0;
+      for (const { f, a, grid } of layers) {
+        const gx = x / W * f, gy = y / W * f, ix = Math.floor(gx), iy = Math.floor(gy);
+        const fx = s(gx - ix), fy = s(gy - iy), g = (i, j) => grid[j * (f + 2) + i];
+        v += a * ((g(ix, iy) * (1 - fx) + g(ix + 1, iy) * fx) * (1 - fy) + (g(ix, iy + 1) * (1 - fx) + g(ix + 1, iy + 1) * fx) * fy);
+        total += a;
+      }
+      v /= total;
+      const dx = (x / (W - 1)) * 2 - 1, dy = (y / (H - 1)) * 2 - 1;
+      const edge = Math.pow(Math.abs(dx), 3.2) + Math.pow(Math.abs(dy), 3.2);
+      this.h[y * W + x] = clamp(0.2 + v * 0.97 - edge * 0.85, 0, 1);
+    }
+    this.springs = [];
+    for (let i = 0; i < 7; i++) this.openSpring();
+    for (let i = 0; i < 1500; i++) this.stepWater();
+    for (let i = 0; i < N; i++) if (this.h[i] > SEA) { this.m[i] = 0.2; if (this.rnd() < 0.08) this.p[i] = 0.3; }
+    for (let i = 0; i < 260; i++) { this.stepMoisture(); this.stepPlants(1); }
+    this.channels = this.channelMap();
+    this.write('Water found its way down to the sea, and green things followed it.');
+    this.settle(36, 'Small creatures woke near the water. I gave each of them a name.');
+  }
+
+  openSpring() {
+    let best = -1, score = -1;
+    for (let n = 0; n < 500; n++) {
+      const i = Math.floor(this.rnd() * N), h = this.h[i];
+      if (h < SEA + 0.12) continue;
+      let near = 99;
+      for (const s of this.springs) near = Math.min(near, Math.hypot(s % W - i % W, Math.floor(s / W) - Math.floor(i / W)));
+      const v = h + Math.min(near, 40) * 0.012 + this.rnd() * 0.1;
+      if (v > score) { score = v; best = i; }
+    }
+    if (best >= 0) this.springs.push(best);
+    return best;
+  }
+
+  settle(count, line) {
+    const good = [];
+    for (let i = 0; i < N; i++) if (this.p[i] > 0.4 && this.w[i] < WET) good.push(i);
+    if (!good.length) return false;
+    const camps = [this.pick(good), this.pick(good), this.pick(good)];
+    const clan = this.newClan({ size: 1, speed: 0.9, sense: 4, fur: 0.35, kindness: 0.12 }, 'the First Ones');
+    for (let n = 0; n < count; n++) {
+      const c = camps[n % 3], g = {};
+      for (const k of KEYS) g[k] = this.mutate(k, clan.genes[k], 2);
+      const x = c % W + this.gauss() * 2, y = Math.floor(c / W) + this.gauss() * 2;
+      const spot = this.isSea(x, y) ? [c % W, Math.floor(c / W)] : [x, y];
+      this.addCreature(spot[0], spot[1], g, 0.7 * g.size, null, clan, (20 + (n % 3) * 130 + this.rnd() * 40) % 360).age = Math.floor(this.rnd() * 5 * YEAR);
+    }
+    this.write(line);
+    return true;
+  }
+
+  // --- water, soil, plants --------------------------------------------------
+  stepWater() {
+    const { h, w, flux } = this, flow = 0.55 + 0.45 * this.climate;
+    for (const s of this.springs) w[s] += 0.034 * flow;
+    const back = this.waterBack = !this.waterBack;
+    const near = [1, -1, W, -W, W + 1, W - 1, -W + 1, -W - 1];
+    for (let n = 0; n < N; n++) {
+      const i = back ? N - 1 - n : n;
+      flux[i] *= 0.996;
+      if (h[i] <= SEA) { w[i] = 0; continue; }
+      if (w[i] <= 0) continue;
+      w[i] = Math.max(0, w[i] - 0.00022);               // the sun takes a little
+      const x = i % W, y = (i - x) / W;
+      if (w[i] === 0 || x === 0 || y === 0 || x === W - 1 || y === H - 1) continue;
+      let low = h[i] + w[i], to = -1;
+      for (let d = 0; d < 8; d++) { const j = i + near[d], s = h[j] + w[j]; if (s < low) { low = s; to = j; } }
+      if (to < 0) continue;
+      const drop = h[i] + w[i] - low, f = Math.min(w[i], drop * 0.5);
+      w[i] -= f; w[to] += f; flux[i] += f * 0.004;
+      // Running water carries a little of the hill with it. This is what moves rivers.
+      const cut = Math.min(f * drop * 0.006, Math.max(0, h[i] - SEA - 0.002));
+      h[i] -= cut; h[to] += cut;
+    }
+  }
+
+  stepMoisture() {
+    const { m, w, h, flux } = this, next = this.scratch || (this.scratch = new Float32Array(N));
+    const rain = 0.0016 * this.climate * (this.season === 1 ? 0.6 : 1.1), cloud = this.rain;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x;
+      if (h[i] <= SEA) { next[i] = 0.45; continue; }
+      if (w[i] > WET || flux[i] > CHANNEL) { next[i] = 1; continue; }   // a lake, or a stream too quick to be deep
+      let v = (m[i] * 0.5 + (m[i - 1] + m[i + 1] + m[i - W] + m[i + W]) * 0.125) * 0.99 + rain;
+      if (cloud && Math.hypot(x - cloud.x, y - cloud.y) < cloud.r) v += 0.03;
+      next[i] = Math.min(1, v);
+    }
+    this.scratch = m; this.m = next;
+  }
+
+  fitness(i) {
+    if (this.h[i] <= SEA || this.w[i] > 0.03) return 0;
+    return clamp((this.m[i] - 0.14) / 0.36, 0, 1) * clamp((0.95 - this.h[i]) / 0.25, 0, 1);
+  }
+
+  stepPlants(seasonal) {
+    const { p, soil, bloom } = this;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x, fit = this.fitness(i);
+      if (soil[i] > 0) { soil[i] -= 0.004; if (soil[i] <= 0) { soil[i] = 0; bloom[i] = 0; } }
+      if (p[i] > fit) p[i] = Math.max(0, p[i] - 0.012);
+      else if (p[i] > 0.01) p[i] += 0.075 * seasonal * (1 + soil[i]) * p[i] * (1 - p[i] / (fit + 0.001));
+      else if (fit > 0.08 && this.rnd() < 0.03) {
+        const j = i + this.pick([1, -1, W, -W]);
+        if (p[j] > 0.25) p[i] = 0.05;
+      }
+    }
+  }
+
+  isSea(x, y) {
+    if (!(x >= 1 && y >= 1 && x < W - 1 && y < H - 1)) return true;
+    return this.h[Math.floor(y) * W + Math.floor(x)] <= SEA;
+  }
+  place(x, y) { return PLACES[Math.min(2, Math.floor(y / H * 3)) * 3 + Math.min(2, Math.floor(x / W * 3))]; }
+
+  // --- creatures ------------------------------------------------------------
+  mutate(k, v, scale = 1) { const [lo, hi, s] = TRAITS[k]; return clamp(v + this.gauss() * s * scale, lo, hi); }
+
+  addCreature(x, y, genes, energy, parent, clan, hue) {
+    const c = {
+      id: this.nextId++, name: this.makeName(), parent: parent ? parent.name : '', x, y, genes, energy,
+      hue, clan: clan.id, born: this.year, age: 0, children: 0, gave: 0, got: 0, walked: 0, tx: x, ty: y,
+      span: (11 + 5 * genes.size + this.gauss() * 2.5) * YEAR,
+    };
+    clan.count++; clan.peak = Math.max(clan.peak, clan.count);
+    this.creatures.push(c);
+    this.stats.born++;
+    return c;
+  }
+
+  distance(a, b) {
+    let d = 0;
+    for (const k of KEYS) d += Math.abs(a[k] - b[k]) / (TRAITS[k][1] - TRAITS[k][0]);
+    return d;
+  }
+
+  birth(mother) {
+    const genes = {};
+    for (const k of KEYS) genes[k] = this.mutate(k, mother.genes[k]);
+    let clan = this.clanOf(mother);
+    if (this.distance(genes, clan.genes) > 0.95) {
+      // Different enough from its founders to be something new: join a near kin-group or begin one.
+      const kin = this.clans.find(k => k.count > 0 && k !== clan && this.distance(genes, k.genes) < 0.4);
+      clan = kin || this.newClan(genes, null, mother);
+    }
+    const gift = mother.energy * 0.4;
+    mother.energy -= gift; mother.children++;
+    return this.addCreature(mother.x, mother.y, genes, Math.min(gift, genes.size), mother, clan, (mother.hue + this.gauss() * 7 + 360) % 360);
+  }
+
+  die(c, cause) {
+    const i = Math.floor(c.y) * W + Math.floor(c.x);
+    this.soil[i] = Math.min(1.5, this.soil[i] + 0.6 + c.genes.size * 0.4);
+    this.bloom[i] = 1 + Math.floor(c.hue / 360 * 254);
+    c.dead = true;
+    this.stats.died++;
+    const years = Math.floor(c.age / YEAR);
+    this.book.push([c.name, c.born, this.year]);
+    if (this.book.length > BOOK_MAX) this.book.shift();
+    const clan = this.clanOf(c);
+    clan.count--;
+    if (c.id === this.watching) {
+      this.watching = 0;
+      // Those a visitor chose are always written down. My own I mourn mostly in private.
+      if (this.chosen || (years >= 8 && this.ready('epitaph', 20))) this.write(this.epitaph(c, years, cause), 'keeper');
+      this.chosen = false;
+    } else if (years > this.stats.oldest && this.ready('elder', 15)) {
+      this.write(`${c.name} died at ${years}, older than anyone before. There are flowers there now.`, 'life');
+    }
+    this.stats.oldest = Math.max(this.stats.oldest, years);
+    if (clan.count === 0) this.endClan(clan, c);
+  }
+
+  epitaph(c, years, cause) {
+    const how = cause === 'hunger' ? 'in a hungry season' : 'of old age';
+    const bits = [];
+    if (c.children) bits.push(`raised ${plural(c.children, 'child', 'children')}`);
+    if (c.gave) bits.push(`fed a starving neighbour ${times(c.gave)}`);
+    if (!c.gave && c.got) bits.push('were once kept alive by a neighbour');
+    if (!bits.length) bits.push(`walked the ${this.place(c.x, c.y)}`);
+    const age = years ? `at ${years}` : 'before their first birthday';
+    return `${c.name}, whom ${this.chosen ? 'we were' : 'I was'} watching, died ${how} ${age}. They ${bits.join(' and ')}. ${this.pick([
+      'I keep looking for them.', 'I am glad I was looking.', 'There are flowers there now.', 'The others went on eating, as they should.',
+    ])}`;
+  }
+  // A visitor asks to follow someone.
+  watch(id) { this.watching = id; this.chosen = true; }
+
+  // --- kin-groups -----------------------------------------------------------
+  clanOf(c) { return this.clans.find(k => k.id === c.clan); }
+
+  newClan(genes, name, mother) {
+    const clan = { id: this.nextId++, genes: { ...genes }, name, from: mother ? this.clanOf(mother).name : '', born: this.year, count: 0, peak: 0, told: !!name };
+    this.clans.push(clan);
+    return clan;
+  }
+
+  nameClan(clan, members) {
+    const mean = {}, all = {};
+    for (const k of KEYS) {
+      mean[k] = members.reduce((s, c) => s + c.genes[k], 0) / members.length;
+      all[k] = this.creatures.reduce((s, c) => s + c.genes[k], 0) / this.creatures.length;
+    }
+    const words = { size: ['Small', 'Great'], speed: ['Slow', 'Swift'], sense: ['Near-Sighted', 'Far-Seeing'], fur: ['Bare', 'Woolly'], kindness: ['Solitary', 'Generous'] };
+    const ranked = KEYS.map(k => [k, (mean[k] - all[k]) / (TRAITS[k][1] - TRAITS[k][0])]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+    const x = members.reduce((s, c) => s + c.x, 0) / members.length, y = members.reduce((s, c) => s + c.y, 0) / members.length;
+    clan.home = this.place(x, y);
+    const taken = new Set(this.clans.map(k => k.name));
+    for (const [k, d] of ranked) {
+      const name = `the ${words[k][d > 0 ? 1 : 0]} Ones of the ${clan.home}`;
+      if (!taken.has(name)) { clan.name = name; return; }
+    }
+    clan.name = `${members[0].name}'s people`;
+  }
+
+  endClan(clan, last) {
+    if (clan.told) this.write(`${last.name} was the last of ${clan.name}. They lasted ${plural(this.year - clan.born, 'year')}.`, 'clan');
+    clan.ended = this.year;
+    this.clans = this.clans.filter(k => k !== clan);
+  }
+
+  // --- one moment -----------------------------------------------------------
+  step() {
+    this.tick++;
+    const t = this.tick;
+    if (t % 2 === 0) this.stepWater();
+    if (t % 4 === 0) this.stepMoisture();
+    if (t % 4 === 2) this.stepPlants(0.25 + 1.1 * this.warmth);
+    if (this.rain && --this.rain.left <= 0) this.rain = null;
+    this.stepCreatures();
+    if (t % YEAR === 0) this.newYear();
+  }
+
+  stepCreatures() {
+    const winter = 1 - this.warmth;
+    for (const c of this.creatures.slice()) {
+      const g = c.genes;
+      c.age++;
+      if ((this.tick + c.id) % 7 === 0) this.choose(c);
+      const i = Math.floor(c.y) * W + Math.floor(c.x);
+      const swim = this.w[i] > 0.03;
+      const dx = c.tx - c.x, dy = c.ty - c.y, d = Math.hypot(dx, dy);
+      let moved = 0;
+      if (d > 0.3) {
+        moved = Math.min(d, 0.24 * g.speed * (swim ? 0.5 : 1));
+        const nx = c.x + dx / d * moved, ny = c.y + dy / d * moved;
+        if (this.isSea(nx, ny)) { moved = 0; c.tx = c.x; c.ty = c.y; }
+        else { c.x = nx; c.y = ny; c.walked += moved; }
+      }
+      const cold = clamp(winter * 0.75 + (this.h[i] - 0.45) * 1.3, 0, 1.3);
+      // Small bodies lose heat faster for their weight, and even the smallest has a cost just to run.
+      const chill = Math.max(0, cold - 0.35 - g.fur) * 0.009, heat = Math.max(0, g.fur - cold - 0.3) * 0.003;
+      c.energy -= 0.0034 + 0.0036 * Math.pow(g.size, 0.75) + (chill + heat) * Math.pow(g.size, 0.67)
+        + (moved > 0 ? 0.0022 * g.size * g.speed * g.speed : 0) + 0.00007 * g.sense;
+      if (c.energy < g.size && this.p[i] > 0.03) {
+        const bite = Math.min(0.03 * g.size, this.p[i] - 0.02, (g.size - c.energy) / 0.55);
+        this.p[i] -= bite; c.energy += bite * 0.55;
+      }
+      if (c.energy <= 0) this.die(c, 'hunger');
+      else if (c.age > c.span) this.die(c, 'age');
+      else if (c.age > 2 * YEAR && c.energy > 0.82 * g.size && this.rnd() < 0.006 && this.creatures.length < CROWD_MAX) this.birth(c);
+    }
+    this.creatures = this.creatures.filter(c => !c.dead);
+    if (this.tick % 6 === 0) this.share();
+  }
+
+  choose(c) {
+    const g = c.genes, here = this.p[Math.floor(c.y) * W + Math.floor(c.x)];
+    let best = here * 1.25, tx = c.x, ty = c.y;
+    for (let n = 0; n < 3 + g.sense; n++) {             // seeing further means noticing more, not less
+      const a = this.rnd() * 2 * Math.PI, r = 0.7 + this.rnd() * g.sense, x = c.x + Math.cos(a) * r, y = c.y + Math.sin(a) * r;
+      if (this.isSea(x, y)) continue;
+      const i = Math.floor(y) * W + Math.floor(x), v = this.p[i] - r * 0.025 - (this.w[i] > 0.03 ? 0.4 : 0);
+      if (v > best) { best = v; tx = x; ty = y; }
+    }
+    if (best < 0.06) {                                  // nothing near: keep walking one way
+      if (c.heading === undefined || this.rnd() < 0.08) c.heading = this.rnd() * 2 * Math.PI;
+      tx = c.x + Math.cos(c.heading) * 4; ty = c.y + Math.sin(c.heading) * 4;
+      if (this.isSea(tx, ty)) { c.heading = this.rnd() * 2 * Math.PI; return; }
+    }
+    c.tx = tx; c.ty = ty;
+  }
+
+  // Whoever has plenty may feed whoever is starving. What one gives, the other gets: no bonus.
+  share() {
+    const cells = new Map(), key = (x, y) => (y >> 1) * W + (x >> 1);
+    for (const c of this.creatures) { const k = key(c.x, c.y); if (cells.has(k)) cells.get(k).push(c); else cells.set(k, [c]); }
+    for (const c of this.creatures) {
+      if (c.energy > 0.25 * c.genes.size) continue;
+      for (const o of cells.get(key(c.x, c.y))) {
+        if (o === c || o.energy < 0.55 * o.genes.size || this.rnd() > o.genes.kindness) continue;
+        const gift = Math.min(0.2 * o.genes.size, c.genes.size - c.energy);
+        o.energy -= gift; c.energy += gift; o.gave++; c.got++;
+        if (this.stats.gifts++ === 0) this.write(`${c.name} was starving, and ${o.name} gave them food. Nobody taught them that.`, 'life');
+        break;
+      }
+    }
+  }
+
+  // --- once a year ----------------------------------------------------------
+  newYear() {
+    this.climate = clamp(this.climate + (1 - this.climate) * 0.2 + this.gauss() * 0.24, 0.1, 1.8);
+    this.weather();
+    if (this.rnd() < 0.011) this.moveSpring();
+    if (this.year % 15 === 0) this.checkRivers();
+    this.tellClans();
+    this.tellNumbers();
+    this.keep();
+  }
+
+  weather() {
+    if (this.climate < 0.6) {
+      if (++this.dryYears === 3 && this.ready('drought', 40)) { this.write('Three dry years. The streams are thin.'); this.inDrought = true; }
+    } else {
+      if (this.inDrought && this.climate > 0.8) { this.write('The rains came back.'); this.inDrought = false; }
+      if (this.climate > 0.8) this.dryYears = 0;
+    }
+  }
+
+  moveSpring() {
+    const old = this.springs.shift(), now = this.openSpring();
+    if (now < 0) { this.springs.push(old); return; }
+    const a = this.place(old % W, Math.floor(old / W)), b = this.place(now % W, Math.floor(now / W));
+    this.write(a === b ? `A spring in the ${a} closed, and another opened not far off.` : `A spring in the ${a} went quiet. New water is rising in the ${b}.`);
+  }
+
+  channelMap() {
+    const out = PLACES.map(() => []);
+    for (let i = 0; i < N; i++) if (this.flux[i] > CHANNEL && this.h[i] > SEA) out[PLACES.indexOf(this.place(i % W, Math.floor(i / W)))].push(i);
+    return out;
+  }
+
+  checkRivers() {
+    const now = this.channelMap();
+    for (let r = 0; r < 9; r++) {
+      const was = new Set(this.channels[r]), same = now[r].filter(i => was.has(i)).length;
+      if (was.size < 12 || now[r].length < 12 || same / Math.max(was.size, now[r].length) > 0.5) continue;
+      this.channels[r] = now[r];
+      if (!this.ready('river', 30)) continue;
+      const here = this.creatures.filter(c => this.place(c.x, c.y) === PLACES[r]).length;
+      this.write(`The river in the ${PLACES[r]} changed course. ${here <= 8 ? 'Almost nobody was there to see.' : this.pick([
+        `The ${here} who live there did not.`, `The ${here} who live there are still deciding what to do about it.`, 'Someone\u2019s favourite bank is on the wrong side now.', 'The grass has already started to follow it.',
+      ])}`);
+    }
+    for (let r = 0; r < 9; r++) if (this.channels[r].length < 12) this.channels[r] = now[r];
+  }
+
+  tellClans() {
+    for (const clan of this.clans) {
+      if (clan.told || clan.count < 14) continue;
+      this.nameClan(clan, this.creatures.filter(c => c.clan === clan.id));
+      clan.told = true;
+      this.write(`There is a new kind of creature here: ${clan.name}${clan.from ? `, descended from ${clan.from}` : ''}.`, 'clan');
+    }
+  }
+
+  mean(k) { return this.creatures.reduce((s, c) => s + c.genes[k], 0) / (this.creatures.length || 1); }
+
+  tellNumbers() {
+    const n = this.creatures.length, s = this.stats;
+    if (n === 0) {
+      if (s.emptySince < 0) { s.emptySince = this.year; this.write('There is no one left. The flowers are still here. So am I.', 'keeper'); }
+      else if (this.year - s.emptySince >= 40 && this.settle(24, 'Strangers came ashore. They are not the ones who left, and I will not pretend they are. I have named them all.')) { s.emptySince = -1; s.peak = 0; }
+      return;
+    }
+    if (n > s.peak * 1.25 && n >= 100) { s.peak = n; if (this.ready('peak', 10)) this.write(`There are ${n} of them now, more than ever.`); }
+    if (!s.low && n < s.peak * 0.4 && this.ready('hard', 45)) { s.low = true; this.write(`Hard years. ${n} remain.`); }
+    if (s.low && n > s.peak * 0.7) { s.low = false; this.write(`They came through it. There are ${n} again.`); }
+    const kind = this.mean('kindness'), mark = Math.floor(kind * 5);
+    if (mark !== s.kindMark && this.ready('kind', 40)) {
+      this.write(mark > s.kindMark ? 'They have grown kinder to each other. I only left room for it.' : 'They share less than their ancestors did. I am not going to correct them.', 'life');
+      s.kindMark = mark;
+    }
+    const size = this.mean('size');
+    if (this.sizeMark === undefined) this.sizeMark = size;
+    if (Math.abs(size - this.sizeMark) > 0.3 && this.ready('size', 40)) {
+      this.write(size > this.sizeMark ? 'They are larger than their ancestors were.' : 'They are smaller than their ancestors were.', 'life');
+      this.sizeMark = size;
+    }
+  }
+
+  // --- the keeper -----------------------------------------------------------
+  // The one rule given to this world was that its maker must love it. In here that means:
+  //   notice them     someone is always being watched, and everyone gets a name
+  //   help rarely     a few mercies, slow to return, spent only when a loss could not be undone
+  //   hide nothing    every mercy goes in the history
+  //   and never       harm one, choose their traits, undo a death, or refuse to be sent away
+  keep() {
+    if (!this.watching && this.creatures.length) this.watching = this.pick(this.creatures).id;
+    if (!this.keeperOn) return;
+    if (this.mercies < MERCY_MAX && this.year % MERCY_EVERY === 0) this.mercies++;
+    const s = this.stats, n = this.creatures.length;
+    if (this.mercies > 0 && n > 0) {
+      if (n < 16 && this.ready('few', 4)) return this.sendRain(this.pick(this.creatures), `Only ${n} left. I sent rain to where ${n === 1 ? 'the last one is' : 'some of them are'}. It may not be enough.`);
+      if (this.inDrought && this.dryYears >= 5 && this.ready('mercy-drought', 60)) return this.sendRain(this.pick(this.creatures), 'Five dry years. I sent one rain. I know it does not fix the sky.');
+      const last = this.clans.find(k => k.told && !k.helped && k.peak >= 25 && k.count === 1);
+      if (last && this.ready('last', 25)) {
+        last.helped = true;
+        const c = this.creatures.find(o => o.clan === last.id);
+        return this.leaveFood(c, `${c.name} is the last of ${last.name}. I left food nearby. I cannot make them less alone.`);
+      }
+    }
+    if (this.year - Math.max(s.lastMercy, this.told.quiet || 0) >= 100) {
+      this.told.quiet = this.year;
+      this.write(this.pick([
+        'A hundred years without my help. They did not need it. I was glad, and I kept watching.',
+        'I have done nothing for a century but learn their names. It was enough to do.',
+        'Another century on their own. I think this is what I was hoping for.',
+      ]), 'keeper');
+    }
+  }
+
+  spendMercy(line) { this.mercies--; this.stats.mercies++; this.stats.lastMercy = this.year; this.write(line, 'keeper'); }
+  sendRain(c, line) { this.rain = { x: c.x, y: c.y, r: 13, left: YEAR }; this.spendMercy(line); }
+  leaveFood(c, line) {
+    const cx = Math.floor(c.x), cy = Math.floor(c.y);
+    for (let y = cy - 2; y <= cy + 2; y++) for (let x = cx - 2; x <= cx + 2; x++) if (!this.isSea(x, y)) this.p[y * W + x] = Math.max(this.p[y * W + x], 0.8);
+    this.spendMercy(line);
+  }
+  setKeeper(on) {
+    if (on === this.keeperOn) return;
+    this.keeperOn = on;
+    this.write(on ? 'I was asked back. I have missed some things. I will catch up.' : 'I was asked to step back, so I have. They will be all right, or they will not, and it will be theirs.', 'keeper');
+  }
+
+  // --- keeping it -----------------------------------------------------------
+  save() {
+    const out = {};
+    for (const [k, v] of Object.entries(this)) {
+      if (k === 'scratch') continue;
+      out[k] = v instanceof Float32Array ? Array.from(v, r3) : v instanceof Uint8Array ? Array.from(v) : v;
+    }
+    return JSON.stringify({ v: 1, world: out });
+  }
+  static load(text) {
+    const { v, world } = JSON.parse(text);
+    if (v !== 1 || world.h.length !== N) throw new Error('not a world this version can read');
+    const w = Object.assign(Object.create(World.prototype), world);
+    for (const k of ['h', 'w', 'flux', 'm', 'p', 'soil']) w[k] = Float32Array.from(world[k]);
+    w.bloom = Uint8Array.from(world.bloom);
+    return w;
+  }
+}
+globalThis.Shannadu = { World, TRAITS, W, H, N, SEA, YEAR, WET, MERCY_MAX, clamp, plural, times };
+</script>
+
+<script id="view">
+'use strict';
+{
+  // Classic scripts share top-level names, so the simulation's constants are in scope here.
+  const KEY = 'shannadu-world', $ = id => document.getElementById(id);
+  const canvas = $('land'), ctx = canvas.getContext('2d');
+  const tile = Object.assign(document.createElement('canvas'), { width: W, height: H }), tctx = tile.getContext('2d');
+  const image = tctx.createImageData(W, H);
+  const SEASONS = ['spring', 'summer', 'autumn', 'winter'];
+  let world, speed = 1, paused = false, carry = 0, shown = '', saveFailed = false, replacing = false;
+
+  const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
+  try { const kept = localStorage.getItem(KEY); if (kept) world = World.load(kept); } catch (e) { console.warn('Could not reopen the saved world:', e); }
+  world = world || new World(newSeed());
+
+  function save() {
+    if (replacing) return;
+    try { localStorage.setItem(KEY, world.save()); saveFailed = false; } catch (e) { saveFailed = true; }
+  }
+  setInterval(save, 20000);
+  addEventListener('pagehide', save);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+
+  const petals = Array.from({ length: 256 }, (_, n) => {
+    const h = (n - 1) / 254 * 6, f = k => { const q = (k + h) % 6; return 255 * (0.78 - 0.3 * Math.max(0, Math.min(q, 4 - q, 1))) + 40; };
+    return `rgb(${[f(5), f(3), f(1)].map(v => Math.min(255, Math.round(v))).join(' ')})`;
+  });
+
+  // One small flower for each death, in the colour of whoever it was, fading over some years.
+  function paintFlowers(s) {
+    const { bloom, soil, w, flux } = world, u = s * 0.2;
+    for (let i = 0; i < N; i++) {
+      if (!bloom[i] || w[i] > WET || flux[i] > CHANNEL) continue;
+      const x = (i % W + 0.25 + (i * 7 % 5) * 0.12) * s, y = (Math.floor(i / W) + 0.25 + (i * 3 % 5) * 0.12) * s;
+      ctx.globalAlpha = clamp(soil[i] * 2, 0, 1);
+      ctx.fillStyle = petals[bloom[i]];
+      ctx.fillRect(x - u * 1.5, y - u / 2, u * 3, u); ctx.fillRect(x - u / 2, y - u * 1.5, u, u * 3);
+      ctx.fillStyle = '#fff6d0'; ctx.fillRect(x - u / 2, y - u / 2, u, u);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function paintLand() {
+    const { h, w, m, p, flux } = world, d = image.data, winter = clamp(0.55 - world.warmth, 0, 0.5) * 2, autumn = world.season === 2 ? 1 : 0;
+    for (let i = 0; i < N; i++) {
+      let r, g, b;
+      if (h[i] <= SEA) {
+        const k = clamp((h[i] - 0.14) / 0.16, 0, 1); const s = k * k;
+        r = 18 + 42 * s; g = 48 + 72 * s; b = 59 + 62 * s;
+      } else {
+        const up = (h[i] - SEA) / (1 - SEA), wet = clamp(m[i], 0, 1), green = clamp(p[i] * 1.15, 0, 1);
+        r = 196 - 62 * wet + 10 * up; g = 176 - 50 * wet + 8 * up; b = 128 - 38 * wet + 46 * up;
+        r += (58 + 62 * autumn - r) * green; g += (118 - 6 * autumn - g) * green; b += (62 - 8 * autumn - b) * green;
+        const light = clamp((h[i] - (h[i - W - 1] || 0)) * 9, -0.28, 0.28) + 1;
+        r *= light; g *= light; b *= light;
+        const snow = clamp((h[i] - 0.84 + winter * 0.34) * 7, 0, 0.9);
+        r += (236 - r) * snow; g += (242 - g) * snow; b += (244 - b) * snow;
+        const river = flux[i] > CHANNEL ? 0.55 + flux[i] * 25 : 0;
+        if (w[i] > WET || river) { const k = clamp(Math.max(river, 0.55 + w[i] * 8), 0, 0.95); r += (66 - r) * k; g += (134 - g) * k; b += (158 - b) * k; }
+      }
+      const o = i * 4; d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
+    }
+    tctx.putImageData(image, 0, 0);
+  }
+
+  function draw() {
+    const box = canvas.clientWidth, dpr = devicePixelRatio || 1, width = Math.round(box * dpr), height = Math.round(width * H / W);
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    const s = width / W;
+    paintLand();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tile, 0, 0, width, height);
+    paintFlowers(s);
+    if (world.rain) {
+      const { x, y, r } = world.rain;
+      ctx.strokeStyle = 'rgb(214 232 240 / .5)'; ctx.lineWidth = Math.max(1, s * 0.16); ctx.beginPath();
+      for (let n = 0; n < 90; n++) {
+        const a = n * 2.4, q = Math.sqrt(n / 90) * r, fall = (world.tick * 0.35 + n * 0.37) % 3;
+        const px = (x + Math.cos(a) * q) * s, py = (y + Math.sin(a) * q + fall - 1.5) * s;
+        ctx.moveTo(px, py); ctx.lineTo(px - s * 0.3, py + s * 1.1);
+      }
+      ctx.stroke();
+    }
+    let seen = null;
+    for (const c of world.creatures) {
+      const g = c.genes, young = 0.55 + 0.45 * clamp(c.age / (2 * YEAR), 0, 1), R = s * (0.34 + 0.42 * g.size) * young;
+      const x = c.x * s, y = c.y * s, face = c.tx < c.x ? -1 : 1;
+      ctx.fillStyle = `hsl(${c.hue} 30% 17%)`;
+      ctx.beginPath(); ctx.ellipse(x, y, R * (1.22 + g.fur * 0.16), R * (0.95 + g.fur * 0.16), 0, 0, 7); ctx.fill();
+      ctx.fillStyle = `hsl(${c.hue} ${30 + 45 * clamp(c.energy / g.size, 0, 1)}% ${62 + g.fur * 14}%)`;
+      ctx.beginPath(); ctx.ellipse(x, y, R, R * 0.74, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = '#14181a';
+      ctx.beginPath(); ctx.arc(x + face * R * 0.5, y - R * 0.16, Math.max(0.7, R * 0.17), 0, 7); ctx.fill();
+      if (c.id === world.watching) seen = { c, x, y, R };
+    }
+    if (seen) {
+      const { c, x, y, R } = seen;
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1.5, dpr * 1.5);
+      ctx.beginPath(); ctx.arc(x, y, R * 1.9 + 3 * dpr, 0, 7); ctx.stroke();
+      ctx.font = `${15 * dpr}px "Iowan Old Style", Palatino, Georgia, serif`; ctx.textAlign = 'center';
+      const ly = y - R * 1.9 - 9 * dpr;
+      ctx.lineWidth = 4 * dpr; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgb(18 48 59 / .85)'; ctx.strokeText(c.name, x, ly);
+      ctx.fillStyle = '#fff'; ctx.fillText(c.name, x, ly);
+    }
+  }
+
+  const level = (v, words) => words[Math.min(words.length - 1, Math.floor(v * words.length))];
+  const scale = (g, k) => { const [lo, hi] = globalThis.Shannadu.TRAITS[k]; return (g[k] - lo) / (hi - lo); };
+
+  function describe(c) {
+    const g = c.genes, years = Math.floor(c.age / YEAR), clan = world.clanOf(c);
+    const looks = [level(scale(g, 'size'), ['tiny', 'small', 'large', 'huge']), level(scale(g, 'speed'), ['slow', 'unhurried', 'quick', 'very fast']), level(g.fur, ['bare-skinned', 'short-furred', 'woolly'])].join(', ');
+    const mood = c.energy < 0.25 * g.size ? 'Starving.' : c.energy < 0.55 * g.size ? 'Hungry.' : 'Well fed.';
+    const life = [c.parent ? `Child of ${c.parent}` : 'One of the first', c.children ? plural(c.children, 'child', 'children') : 'no children yet'].join(', ');
+    const gifts = c.gave ? ` Has fed a starving neighbour ${times(c.gave)}.` : c.got ? ' Was fed by a neighbour when starving.' : '';
+    return [`${c.name}, ${years === 0 ? 'newborn' : plural(years, 'year') + ' old'}`, `${looks[0].toUpperCase() + looks.slice(1)}. ${mood} ${life}.${gifts}${clan && clan.told ? ` Of ${clan.name}.` : ''}`];
+  }
+
+  function text() {
+    $('when').textContent = `Year ${world.year}, ${SEASONS[world.season]}${world.inDrought ? ', in drought' : ''}`;
+    const n = world.creatures.length, s = world.stats;
+    $('facts').textContent = `${n} alive, ${s.born.toLocaleString()} ever named. Food shared with the starving: ${plural(s.gifts, 'time')}. Keeper's mercies: ${s.mercies} used, ${world.mercies} in hand.`
+      + (saveFailed ? ' This browser will not let the world be saved, so it will end when the tab closes.' : '');
+    const c = world.creatures.find(o => o.id === world.watching), [title, body] = c ? describe(c) : ['No one just now', 'Click a creature to watch it.'];
+    const box = $('watch');
+    if (box.dataset.t !== title + body) {
+      box.dataset.t = title + body;
+      const a = document.createElement('h2'), b = document.createElement('p');
+      a.textContent = title; b.textContent = body; box.replaceChildren(a, b);
+    }
+    const last = world.log[world.log.length - 1], stamp = world.seed + ':' + world.log.length + ':' + last.y + last.t;
+    if (stamp !== shown) {
+      shown = stamp;
+      $('log').replaceChildren(...world.log.slice().reverse().map(e => {
+        const li = document.createElement('li'), y = document.createElement('span'), t = document.createElement('div');
+        li.className = e.k; y.textContent = e.y; y.title = 'Year ' + e.y; t.textContent = e.t; li.append(y, t); return li;
+      }));
+    }
+  }
+
+  function buttons() {
+    $('pause').textContent = paused ? 'Resume' : 'Pause';
+    for (const b of document.querySelectorAll('[data-speed]')) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === speed));
+    $('keeper').textContent = world.keeperOn ? 'Send the keeper away' : 'Ask the keeper back';
+  }
+
+  let frames = 0, then = 0;
+  function frame(now) {
+    const gone = Math.min(now - then, 100); then = now;
+    if (!paused) {
+      carry += gone * 0.03 * speed;
+      const end = performance.now() + 24;              // never let the world freeze the page
+      while (carry >= 1) { world.step(); carry--; if (performance.now() > end) { carry = 0; break; } }
+    }
+    draw();
+    if (frames++ % 10 === 0) text();
+    requestAnimationFrame(frame);
+  }
+
+  $('pause').onclick = () => { paused = !paused; buttons(); };
+  for (const b of document.querySelectorAll('[data-speed]')) b.onclick = () => { speed = Number(b.dataset.speed); paused = false; buttons(); };
+  $('keeper').onclick = () => { world.setKeeper(!world.keeperOn); buttons(); text(); };
+  $('fresh').onclick = () => $('freshDialog').showModal();
+  $('freshDialog').onclose = e => {
+    if (e.target.returnValue !== 'go') return;
+    e.target.returnValue = '';
+    world = new World(newSeed()); buttons(); text(); save();
+  };
+  $('book').onclick = () => {
+    const b = world.book;
+    $('bookNote').textContent = b.length === 0 ? 'Nobody has died yet.' : world.stats.died > b.length
+      ? `${world.stats.died.toLocaleString()} have lived and died here. There is room for the latest ${b.length.toLocaleString()}.` : `Everyone who has lived and died here, ${b.length.toLocaleString()} so far.`;
+    $('names').replaceChildren(...b.slice().reverse().map(([name, from, to]) => {
+      const d = document.createElement('div'), y = document.createElement('small');
+      d.textContent = name + ' '; y.textContent = `${from}\u2013${to}`; d.append(y); return d;
+    }));
+    $('bookDialog').showModal();
+  };
+  canvas.onclick = e => {
+    const r = canvas.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+    let best = null, near = 4;
+    for (const c of world.creatures) { const d = Math.hypot(c.x - x, c.y - y); if (d < near) { near = d; best = c; } }
+    if (best) { world.watch(best.id); text(); }
+  };
+  globalThis.Shannadu.current = () => world;
+  buttons(); text();
+  requestAnimationFrame(t => { then = t; frame(t); });
+}
+</script>
+</body>
+</html>
